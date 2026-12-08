@@ -1,7 +1,10 @@
 # Fast incremental build + merge-bin + protected layout verification for AI Passport (Windows PowerShell).
 # Designed for CodeArts Agent (International) & CodeLabs Windows stations.
 # Reuses .\build\ and offline .\managed_components\ for ~5-15s incremental builds.
-$ErrorActionPreference = "Stop"
+# Note: Windows PowerShell 5.1 turns native stderr (e.g. CMake's git rev-parse warning)
+# into terminating errors when $ErrorActionPreference = "Stop" and output is redirected.
+# Keep "Continue" and explicitly check $LASTEXITCODE after every native command.
+$ErrorActionPreference = "Continue"
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path

@@ -258,7 +258,11 @@ def main() -> int:
         print(f"  esp-idf-c3 unpacked: {dir_size_mb(dst_idf):.1f} MB")
         if args.archive == "tar.xz":
             arc = out_root / f"esp-idf-{args.idf_version}-c3-lite.tar.xz"
-            subprocess.run(f'tar -C "{out_root}" -cf - esp-idf-c3 | xz -T0 -6 > "{arc}"', shell=True, check=True)
+            subprocess.run(
+                f'COPYFILE_DISABLE=1 tar --no-xattrs -C "{out_root}" -cf - esp-idf-c3 | xz -T0 -6 > "{arc}"',
+                shell=True,
+                check=True,
+            )
             print(f"  archive: {arc.name} ({arc.stat().st_size / (1024 * 1024):.1f} MB)")
         elif args.archive == "zip":
             arc = out_root / f"esp-idf-{args.idf_version}-c3-lite.zip"
@@ -274,7 +278,7 @@ def main() -> int:
         if args.archive == "tar.xz":
             arc = out_root / f"riscv32-esp-elf-14.2.0-c3{suffix}.tar.xz"
             subprocess.run(
-                f'tar -C "{out_root}" -cf - riscv32-esp-elf-c3 | xz -T0 -6 > "{arc}"',
+                f'COPYFILE_DISABLE=1 tar --no-xattrs -C "{out_root}" -cf - riscv32-esp-elf-c3 | xz -T0 -6 > "{arc}"',
                 shell=True,
                 check=True,
             )
