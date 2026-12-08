@@ -1,0 +1,126 @@
+name: Build & Publish C3 Lite SDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach assets to (e.g. v5.5.3-c3-lite.1)"
+        required: true
+        default: "v5.5.3-c3-lite.1"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  IDF_VERSION: "v5.5.3"
+  TC_TAG: "esp-14.2.0_20251107"
+
+jobs:
+  build-idf-lite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone official ESP-IDF v5.5.3 (shallow)
+        run: |
+          git clone --depth 1 --branch "${IDF_VERSION}" --recursive --shallow-submodules \
+            https://github.com/espressif/esp-idf.git /tmp/esp-idf-full
+
+      - name: Trim ESP-IDF for ESP32-C3
+        run: |
+          python3 tools/pack_c3_sdk.py \
+            --src-idf /tmp/esp-idf-full \
+            --out /tmp/out \
+            --idf-version "${IDF_VERSION}" \
+            --archive tar.xz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp-idf-lite
+          path: /tmp/out/esp-idf-v5.5.3-c3-lite.tar.xz
+
+  build-toolchain:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-latest
+            upstream_url: https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20251107/riscv32-esp-elf-14.2.0_20251107-x86_64-linux-gnu.tar.xz
+            archive: tar.xz
+          - platform: macos-arm64
+            os: macos-14
+            upstream_url: https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20251107/riscv32-esp-elf-14.2.0_20251107-aarch64-apple-darwin.tar.xz
+            archive: tar.xz
+          - platform: macos-x64
+            os: macos-15-intel
+            upstream_url: https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20251107/riscv32-esp-elf-14.2.0_20251107-x86_64-apple-darwin.tar.xz
+            archive: tar.xz
+          - platform: win64
+            os: windows-latest
+            upstream_url: https://github.com/espressif/crosstool-NG/releases/download/esp-14.2.0_20251107/riscv32-esp-elf-14.2.0_20251107-x86_64-w64-mingw32.zip
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download & extract upstream toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /tmp/tc-src
+          curl -fL -o /tmp/tc.tar.xz "${{ matrix.upstream_url }}"
+          tar -C /tmp/tc-src -xf /tmp/tc.tar.xz
+          python3 tools/pack_c3_sdk.py \
+            --src-tc /tmp/tc-src/riscv32-esp-elf \
+            --out /tmp/out \
+            --tc-platform "${{ matrix.platform }}" \
+            --archive "${{ matrix.archive }}"
+
+      - name: Download & extract upstream toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\tc-src, C:\out | Out-Null
+          curl.exe -fL -o C:\tc.zip "${{ matrix.upstream_url }}"
+          tar -C C:\tc-src -xf C:\tc.zip
+          python tools\pack_c3_sdk.py `
+            --src-tc C:\tc-src\riscv32-esp-elf `
+            --out C:\out `
+            --tc-platform "${{ matrix.platform }}" `
+            --archive "${{ matrix.archive }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain-${{ matrix.platform }}
+          path: |
+            /tmp/out/riscv32-esp-elf-*.tar.xz
+            C:\out\riscv32-esp-elf-*.zip
+
+  publish-release:
+    needs: [build-idf-lite, build-toolchain]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.all-platforms.txt
+          ls -lh
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "AI Passport ESP-IDF v5.5.3 C3 Lite ($TAG)" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/* --clobber

@@ -1,0 +1,16 @@
+setuptools
+packaging
+click
+pyserial
+cryptography
+pyparsing
+pyelftools
+idf-component-manager~=2.2
+esptool
+esp-idf-kconfig
+esp-idf-monitor
+esp-idf-nvs-partition-gen
+esp-idf-size
+construct
+rich
+psutil
