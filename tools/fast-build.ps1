@@ -1,16 +1,14 @@
 # Fast incremental build + merge-bin + protected layout verification for AI Passport (Windows PowerShell).
 # Designed for CodeArts Agent (International) & CodeLabs Windows stations.
-# Reuses .\build\ and offline .\managed_components\ for ~5-15s incremental builds.
-# Note: Windows PowerShell 5.1 turns native stderr (e.g. CMake's git rev-parse warning)
-# into terminating errors when $ErrorActionPreference = "Stop" and output is redirected.
-# Keep "Continue" and explicitly check $LASTEXITCODE after every native command.
+# Reuses .\build\ and offline .\managed_components\ for fast incremental builds.
+# Keeps Continue so PS 5.1 does not abort on benign native stderr (e.g. git rev-parse).
 $ErrorActionPreference = "Continue"
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $RepoRoot
 
-# 1. Auto-activate ESP-IDF v5.5.3 if not already active in this PowerShell session
+# 1. Auto-activate ESP-IDF v5.5.3 if not already active
 if (-not (Get-Command idf.py -ErrorAction SilentlyContinue) -or -not $env:IDF_PATH) {
     $candidates = @(
         "C:\ai-passport-sdk\v5.5.3\activate.ps1",
@@ -22,17 +20,18 @@ if (-not (Get-Command idf.py -ErrorAction SilentlyContinue) -or -not $env:IDF_PA
     foreach ($script in $candidates) {
         if (Test-Path $script) {
             Write-Host "[fast-build] Activating ESP-IDF via $script"
-            & $script | Out-Null
+            . $script
             $activated = $true
             break
         }
     }
     if (-not $activated) {
-        throw "ESP-IDF v5.5.3 not found. Please install ESP-IDF v5.5.3 or run inside ESP-IDF PowerShell."
+        Write-Error "ESP-IDF v5.5.3 not found. Please install C:\ai-passport-sdk\v5.5.3 or official ESP-IDF v5.5.3."
+        exit 1
     }
 }
 
-# 2. Enable ccache if available & skip slow online version/checksum checks when managed_components exists
+# 2. Enable ccache if available & skip slow online checks when managed_components exists
 if (Get-Command ccache -ErrorAction SilentlyContinue) {
     $env:IDF_CCACHE_ENABLE = "1"
 }
@@ -54,15 +53,31 @@ if (-not (Test-Path $SdkConfig)) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-# 4. Single-shot incremental build + merge-bin (merge-bin depends on build)
-& python $IdfPy -B $BuildDir merge-bin -o $FullBin
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# 4. On cold builds under corporate Windows EDR/AV (e.g. TQDefender/iDesk), use ninja -k 0 sweeps
+#    so a single transient sharing violation (0xC0000043) doesn't stop the other 1000+ compiles.
+if ((Test-Path (Join-Path $BuildDir "build.ninja")) -and -not (Test-Path (Join-Path $BuildDir "FoloToy-AI-Passport.elf"))) {
+    for ($pass = 1; $pass -le 4; $pass++) {
+        & ninja -C $BuildDir -k 0
+        if ($LASTEXITCODE -eq 0) { break }
+        Start-Sleep -Milliseconds 300
+    }
+}
 
-# 5. Enforce protected flash layout (cardid@0x356000, recovery@0x700000, <=3MB app)
+# 5. Single-shot incremental build + merge-bin (with transient EDR lock retry)
+$rc = 1
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    & python $IdfPy -B $BuildDir merge-bin -o $FullBin
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) { break }
+    Start-Sleep -Milliseconds 300
+}
+if ($rc -ne 0) { exit $rc }
+
+# 6. Enforce protected flash layout (cardid@0x356000, recovery@0x700000, <=3MB app)
 & python (Join-Path $RepoRoot "tools\verify_firmware.py") $BuildDir
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# 6. Copy identical verified bytes to build\merged.bin
+# 7. Copy identical verified bytes to build\merged.bin
 Copy-Item -Force $FullBin $MergedBin
 
 $sw.Stop()
