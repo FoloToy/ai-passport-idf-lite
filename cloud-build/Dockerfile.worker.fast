@@ -1,0 +1,95 @@
+# Fast pre-warmed Worker Docker image using cross-compiled static Linux worker binary
+# and cached python:3.11-slim-bookworm base image (no Go builder image required).
+ARG BASE_IMAGE=public.ecr.aws/docker/library/python:3.11-slim-bookworm
+FROM ${BASE_IMAGE}
+
+ARG SDK_BASE_URL=https://github.com/FoloToy/ai-passport-idf-lite/releases/download/v5.5.3-c3-lite.1
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG APT_MIRROR=http://mirrors.aliyun.com
+
+RUN set -eux; \
+    if [ -n "${APT_MIRROR}" ]; then \
+      sed -i "s|http://deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      bash ca-certificates ccache cmake curl ninja-build xz-utils; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY cloud-build/sdk-cache/ /tmp/sdk-cache/
+COPY requirements/requirements.c3-lite.txt /tmp/requirements.c3-lite.txt
+
+RUN set -eux; \
+    mkdir -p /opt/ai-passport-sdk /opt/starter-base; \
+    fetch_extract() { \
+      fname="$1"; dest="$2"; extra="${3:-}"; \
+      if [ -f "/tmp/sdk-cache/${fname}" ]; then \
+        echo "[docker] using cached ${fname}"; \
+        tar ${extra} -C "${dest}" -xJf "/tmp/sdk-cache/${fname}"; \
+      else \
+        echo "[docker] downloading ${SDK_BASE_URL}/${fname}"; \
+        curl -fL -o "/tmp/${fname}" "${SDK_BASE_URL}/${fname}"; \
+        tar ${extra} -C "${dest}" -xJf "/tmp/${fname}"; \
+        rm -f "/tmp/${fname}"; \
+      fi; \
+    }; \
+    fetch_extract "esp-idf-v5.5.3-c3-lite.tar.xz" "/opt/ai-passport-sdk" ""; \
+    fetch_extract "riscv32-esp-elf-14.2.0-c3-linux-x64.tar.xz" "/opt/ai-passport-sdk" ""; \
+    fetch_extract "ai-passport-codelabs-starter-v5.5.3.tar.xz" "/opt/starter-base" "--strip-components=1"; \
+    rm -rf /tmp/sdk-cache; \
+    python3 -m venv /opt/ai-passport-sdk/python_env; \
+    PIP_ARGS=""; \
+    if [ -n "${PIP_INDEX_URL}" ]; then PIP_ARGS="-i ${PIP_INDEX_URL}"; fi; \
+    /opt/ai-passport-sdk/python_env/bin/pip install --no-cache-dir ${PIP_ARGS} -r /tmp/requirements.c3-lite.txt; \
+    rm -f /tmp/requirements.c3-lite.txt
+
+# Pre-warm the baseline ESP32-C3 build + verify_firmware.py once at image build time!
+RUN set -eux; \
+    PIP_ARGS=""; \
+    if [ -n "${PIP_INDEX_URL}" ]; then PIP_ARGS="-i ${PIP_INDEX_URL}"; fi; \
+    /opt/ai-passport-sdk/python_env/bin/pip install --no-cache-dir ${PIP_ARGS} \
+      freertos-gdb tree-sitter tree-sitter-c pyclang esp-idf-diag "esptool>=4.8,<5" "esp-idf-kconfig>=2.0,<3"; \
+    mkdir -p /opt/ai-passport-sdk/idf-tools; \
+    touch /opt/ai-passport-sdk/idf-tools/espidf.constraints.v5.5.txt; \
+    export IDF_PATH=/opt/ai-passport-sdk/esp-idf-c3; \
+    export IDF_TOOLS_PATH=/opt/ai-passport-sdk/idf-tools; \
+    export IDF_PYTHON_ENV_PATH=/opt/ai-passport-sdk/python_env; \
+    export IDF_TARGET=esp32c3; \
+    export IDF_SKIP_CHECK_SUBMODULES=1; \
+    export PATH="/opt/ai-passport-sdk/riscv32-esp-elf-c3/bin:/opt/ai-passport-sdk/python_env/bin:${PATH}"; \
+    export IDF_COMPONENT_CHECK_NEW_VERSION=0; \
+    export IDF_COMPONENT_STRICT_CHECKSUM=0; \
+    cd /opt/starter-base; \
+    SDKCONFIG_DEFAULTS=/opt/starter-base/sdkconfig.defaults \
+      /opt/ai-passport-sdk/python_env/bin/python3 "${IDF_PATH}/tools/idf.py" -B build set-target esp32c3; \
+    /opt/ai-passport-sdk/python_env/bin/python3 "${IDF_PATH}/tools/idf.py" -B build merge-bin -o FoloToy-AI-Passport-full.bin; \
+    /opt/ai-passport-sdk/python_env/bin/python3 tools/verify_firmware.py build; \
+    rm -f build/FoloToy-AI-Passport-full.bin build/merged.bin; \
+    chown -R root:root /opt/ai-passport-sdk /opt/starter-base; \
+    chmod -R go-w /opt/ai-passport-sdk /opt/starter-base
+
+COPY cloud-build/bin/cloud-build-worker /usr/local/bin/cloud-build-worker
+RUN chmod +x /usr/local/bin/cloud-build-worker && \
+    useradd -m -u 1000 builder && \
+    cp -a /opt/starter-base/main /opt/starter-base-main && \
+    chown -R root:root /opt/starter-base-main && chmod -R go-w /opt/starter-base-main && \
+    chown builder:builder /opt/starter-base/main/app_case.c /opt/starter-base/main/app_case.h && \
+    chown -R builder:builder /opt/starter-base/build && \
+    mkdir -p /tmp/cloud-build-work && \
+    chown -R builder:builder /tmp/cloud-build-work
+
+ENV GATEWAY_URL="http://gateway:8795" \
+    REGION="cn" \
+    SDK_VERSION="v5.5.3-c3-lite.1" \
+    WORKER_SLOTS="1" \
+    BUILD_TIMEOUT_SEC="40" \
+    STARTER_BASE_DIR="/opt/starter-base" \
+    STARTER_MAIN_DIR="/opt/starter-base-main" \
+    WORK_ROOT="/tmp/cloud-build-work" \
+    IDF_PATH="/opt/ai-passport-sdk/esp-idf-c3" \
+    TOOLCHAIN_BIN="/opt/ai-passport-sdk/riscv32-esp-elf-c3/bin" \
+    IDF_PYTHON_ENV_PATH="/opt/ai-passport-sdk/python_env"
+
+USER builder
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/cloud-build-worker"]

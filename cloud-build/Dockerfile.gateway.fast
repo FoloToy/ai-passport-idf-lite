@@ -1,0 +1,22 @@
+# Fast Gateway Docker image using cross-compiled static Linux binary (zero Go image pull).
+ARG RUNTIME_IMAGE=public.ecr.aws/docker/library/python:3.11-slim-bookworm
+FROM ${RUNTIME_IMAGE}
+
+WORKDIR /app
+RUN useradd -m -u 1000 gateway && mkdir -p /data/artifacts && chown -R gateway:gateway /data
+COPY cloud-build/bin/cloud-build-gateway /usr/local/bin/cloud-build-gateway
+COPY cases /app/cases
+COPY codelabs-overlay/main/app_case.h /app/codelabs-overlay/main/app_case.h
+RUN chmod +x /usr/local/bin/cloud-build-gateway
+
+ENV LISTEN_ADDR=":8795" \
+    REGION="cn" \
+    SDK_VERSION="v5.5.3-c3-lite.1" \
+    ARTIFACT_DIR="/data/artifacts" \
+    CASES_DIR="/app/cases" \
+    APP_CASE_H="/app/codelabs-overlay/main/app_case.h"
+
+USER gateway
+EXPOSE 8795
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/cloud-build-gateway"]

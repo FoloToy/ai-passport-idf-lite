@@ -1,0 +1,5 @@
+sdk-cache/*.tar.xz
+sdk-cache/*.zip
+bin/
+data/
+.env

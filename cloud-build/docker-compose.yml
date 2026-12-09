@@ -1,0 +1,58 @@
+# Elastic Cloud Build stack: 1 stateless Gateway + N dynamically scalable Workers.
+#
+# Scale workers up or down dynamically without downtime:
+#   docker compose up -d --scale worker=3
+#   docker compose up -d --scale worker=1
+#
+# Or attach external worker hosts from any other server:
+#   docker run -d --restart unless-stopped \
+#     -e GATEWAY_URL=https://build-ai-passport.folotoy.cn \
+#     -e WORKER_TOKEN=<token> \
+#     -e WORKER_SLOTS=2 \
+#     folotoy/ai-passport-cloud-worker:v5.5.3-c3-lite.1
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: cloud-build/Dockerfile.gateway
+    image: folotoy/ai-passport-cloud-gateway:v5.5.3-c3-lite.1
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1:8795}:8795"
+    environment:
+      LISTEN_ADDR: ":8795"
+      REGION: "${REGION:-cn}"
+      SDK_VERSION: "${SDK_VERSION:-v5.5.3-c3-lite.1}"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-https://build-ai-passport.folotoy.cn}"
+      WORKER_TOKEN: "${WORKER_TOKEN:-change-me-in-production}"
+      ARTIFACT_DIR: "/data/artifacts"
+      ARTIFACT_TTL_HOURS: "${ARTIFACT_TTL_HOURS:-24}"
+      LEASE_TIMEOUT_SEC: "${LEASE_TIMEOUT_SEC:-45}"
+      RATE_LIMIT_PER_MIN: "${RATE_LIMIT_PER_MIN:-60}"
+    volumes:
+      - cloud_build_artifacts:/data/artifacts
+
+  worker:
+    build:
+      context: ..
+      dockerfile: cloud-build/Dockerfile.worker
+    image: folotoy/ai-passport-cloud-worker:v5.5.3-c3-lite.1
+    restart: unless-stopped
+    depends_on:
+      - gateway
+    environment:
+      GATEWAY_URL: "http://gateway:8795"
+      REGION: "${REGION:-cn}"
+      SDK_VERSION: "${SDK_VERSION:-v5.5.3-c3-lite.1}"
+      WORKER_TOKEN: "${WORKER_TOKEN:-change-me-in-production}"
+      WORKER_SLOTS: "${WORKER_SLOTS:-1}"
+      BUILD_TIMEOUT_SEC: "${BUILD_TIMEOUT_SEC:-40}"
+    stop_grace_period: 45s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cloud_build_artifacts:
